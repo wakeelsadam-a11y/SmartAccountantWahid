@@ -582,13 +582,21 @@
   }
 
   function exportCSV() {
-    let csv = '﻿التاريخ,العملة,التصنيف,البيان,النوع,المبلغ,المرجع
-';
-    state.txs.forEach(t => { csv += `${t.date},${t.currency},${t.cat},"${t.desc}",${t.type},${t.amount},${t.ref||''}
-`; });
+    let csv = '\uFEFFالتاريخ,العملة,التصنيف,البيان,النوع,المبلغ,المرجع\n';
+
+    state.txs.forEach(t => {
+      csv += `${t.date},${t.currency},${t.cat},"${t.desc}",${t.type},${t.amount},${t.ref || ''}\n`;
+    });
+
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
-    a.download = 'SmartAccountant_Wahid.csv'; a.click();
+
+    a.href = url;
+    a.download = 'SmartAccountant_Wahid.csv';
+    a.click();
+
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function backupJSON() {
