@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.SmartAccountant" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#0A192F</item>
+        <item name="colorPrimaryVariant">#050D1A</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#D4AF37</item>
+        <item name="android:statusBarColor">#050D1A</item>
+    </style>
+</resources>
