@@ -681,18 +681,71 @@
   }
   function imageAsDataURL(file) { return new Promise((resolve,reject)=>{ const r=new FileReader(); r.onload=()=>resolve(r.result); r.onerror=reject; r.readAsDataURL(file); }); }
   async function analyzeLedgerImage() {
-    const file=document.getElementById('ledgerImage').files[0], endpoint=localStorage.getItem('ledger_ai_endpoint'), status=document.getElementById('ledgerScanStatus');
+    const file = document.getElementById('ledgerImage').files[0];
+    let endpoint = localStorage.getItem('ledger_ai_endpoint');
+    const status = document.getElementById('ledgerScanStatus');
+
     if (!file) return showToast('اختر صورة الدفتر أولاً');
-    if (!endpoint) { status.textContent='لم يتم ربط خدمة الذكاء الاصطناعي بعد. زر التحليل لن يعمل حتى تجهيز الخادم الآمن.'; return; }
-    const btn=document.getElementById('ledgerAnalyzeBtn'); btn.disabled=true; btn.textContent='جارٍ التحليل...';
+    if (!endpoint) {
+      status.textContent = 'يرجى إعداد خدمة قراءة الدفتر أولاً.';
+      return;
+    }
+
+    endpoint = endpoint.trim().replace(/\/+$/, '');
+    if (!endpoint.endsWith('/analyze')) endpoint += '/analyze';
+
+    const btn = document.getElementById('ledgerAnalyzeBtn');
+    btn.disabled = true;
+    btn.textContent = 'جارٍ التحليل...';
+
     try {
-      const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_data_url:await imageAsDataURL(file),default_date:document.getElementById('ledgerDefaultDate').value,language:'ar',currencies:['YER','SAR','USD'],response_format:'transactions-v1'})});
-      if(!response.ok) throw new Error('استجابة الخادم: '+response.status);
-      const data=await response.json(); if(!Array.isArray(data.transactions)) throw new Error('تنسيق نتيجة التحليل غير صحيح');
-      pendingLedgerRows=data.transactions.map((x,i)=>({id:i,date:String(x.date||document.getElementById('ledgerDefaultDate').value),desc:String(x.description||x.desc||''),type:x.type==='in'?'in':'out',currency:['YER','SAR','USD'].includes(x.currency)?x.currency:'',amount:Number(x.amount),selected:true}));
-      renderLedgerReview(); status.textContent='تم استخراج '+pendingLedgerRows.length+' عملية. راجع كل مبلغ وعملة قبل الحفظ.';
-    } catch(e) { status.textContent='تعذر تحليل الصورة: '+e.message; }
-    finally { btn.disabled=false; btn.textContent='تحليل الصورة'; }
+      const dataUrl = await imageAsDataURL(file);
+      const parts = dataUrl.split(',');
+      const mimeType = (parts[0].match(/^data:(.*?);base64$/) || [])[1] || file.type || 'image/jpeg';
+      const imageBase64 = parts[1];
+
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64,
+          mimeType,
+          defaultDate: document.getElementById('ledgerDefaultDate').value
+        })
+      });
+
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload.error || ('استجابة الخادم: ' + response.status));
+      }
+      if (!payload.success) {
+        throw new Error(payload.error || 'فشل تحليل الصورة');
+      }
+
+      const transactions = payload.data?.transactions;
+      if (!Array.isArray(transactions)) {
+        throw new Error('تنسيق نتيجة التحليل غير صحيح');
+      }
+
+      pendingLedgerRows = transactions.map((x, i) => ({
+        id: i,
+        date: String(x.date || document.getElementById('ledgerDefaultDate').value),
+        desc: String(x.description || x.desc || ''),
+        type: (x.type === 'income' || x.type === 'in') ? 'in' : 'out',
+        currency: ['YER', 'SAR', 'USD'].includes(x.currency) ? x.currency : '',
+        amount: Number(x.amount),
+        selected: true
+      }));
+
+      renderLedgerReview();
+      status.textContent = 'تم استخراج ' + pendingLedgerRows.length +
+        ' عملية. راجع المبالغ والعملات قبل الحفظ.';
+    } catch (e) {
+      status.textContent = 'تعذر تحليل الصورة: ' + e.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'تحليل الصورة';
+    }
   }
   function safeLedgerText(v) { return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function renderLedgerReview() {
