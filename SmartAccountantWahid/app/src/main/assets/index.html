@@ -110,6 +110,9 @@
     </header>
 
     <!-- Currency Cards (Flexible minHeight, no clipping) -->
+
+    <button onclick="openLedgerScan()" class="px-4 py-2 rounded-xl text-sm bg-violet-700 text-white shadow">📷 قراءة دفتر بالذكاء الاصطناعي</button>
+
     <div class="grid grid-cols-3 gap-2 sm:gap-3 mb-4">
       <button onclick="switchCurrency('SAR')" id="card-SAR" class="glass-card rounded-2xl p-3 text-right min-h-[90px] flex flex-col justify-between transition border-2 border-yellow-400">
         <span class="text-xs text-yellow-300 font-semibold">ريال سعودي (SAR)</span>
@@ -234,6 +237,20 @@
         <button onclick="closeModal('infoModal')" class="text-slate-400">✕</button>
       </div>
       <div id="infoModalBody" class="text-sm"></div>
+    </div>
+  </div>
+
+
+  <div id="ledgerScanModal" class="hidden fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3">
+    <div class="glass-card rounded-2xl p-4 w-full max-w-3xl max-h-[90vh] overflow-y-auto space-y-3">
+      <div class="flex justify-between items-center"><h3 class="font-bold text-yellow-400">قراءة صفحة الدفتر</h3><button onclick="closeModal('ledgerScanModal')">✕</button></div>
+      <p class="text-xs text-slate-300">ارفع صورة واضحة للدفتر. ستُعرض النتائج للمراجعة قبل إضافتها للحسابات.</p>
+      <label class="block text-sm">تاريخ الدفتر <input id="ledgerDefaultDate" type="date" class="block mt-1 p-2 rounded bg-slate-900 text-white"></label>
+      <input id="ledgerImage" type="file" accept="image/*" capture="environment" onchange="previewLedgerImage(event)" class="block w-full text-sm">
+      <img id="ledgerPreview" class="hidden max-h-64 max-w-full mx-auto rounded-lg" alt="معاينة صورة الدفتر">
+      <div class="flex flex-wrap gap-2"><button id="ledgerAnalyzeBtn" onclick="analyzeLedgerImage()" class="px-4 py-2 rounded-lg bg-violet-700">تحليل الصورة</button><button onclick="configureLedgerAI()" class="px-4 py-2 rounded-lg bg-slate-700">إعداد خدمة القراءة</button></div>
+      <div id="ledgerScanStatus" class="text-xs text-slate-300" aria-live="polite"></div>
+      <div id="ledgerReview" class="hidden overflow-x-auto"><table class="w-full text-xs text-right"><thead><tr><th>التاريخ</th><th>البيان</th><th>النوع</th><th>العملة</th><th>المبلغ</th><th>اعتماد</th></tr></thead><tbody id="ledgerReviewRows"></tbody></table><button onclick="approveLedgerRows()" class="mt-3 px-4 py-2 rounded-lg bg-emerald-700">اعتماد وحفظ العمليات المحددة</button></div>
     </div>
   </div>
 
@@ -636,6 +653,63 @@
     };
     r.readAsText(f);
   }
+
+  // قراءة الدفتر: لا يتم حفظ أي عملية إلا بعد مراجعتها واعتمادها.
+  let pendingLedgerRows = [];
+  function openLedgerScan() {
+    document.getElementById('ledgerDefaultDate').value = new Date().toISOString().slice(0,10);
+    document.getElementById('ledgerScanStatus').textContent = '';
+    document.getElementById('ledgerReview').classList.add('hidden');
+    document.getElementById('ledgerImage').value = '';
+    document.getElementById('ledgerPreview').classList.add('hidden');
+    pendingLedgerRows = [];
+    document.getElementById('ledgerScanModal').classList.remove('hidden');
+  }
+  function configureLedgerAI() {
+    const old = localStorage.getItem('ledger_ai_endpoint') || '';
+    const value = prompt('أدخل رابط خدمة تحليل الصور الآمنة (HTTPS):', old);
+    if (value === null) return;
+    if (value && !/^https:\/\//i.test(value.trim())) return showToast('يجب أن يبدأ الرابط بـ HTTPS');
+    if (value.trim()) localStorage.setItem('ledger_ai_endpoint', value.trim());
+    else localStorage.removeItem('ledger_ai_endpoint');
+    showToast(value.trim() ? 'تم حفظ رابط الخدمة' : 'تم مسح رابط الخدمة');
+  }
+  function previewLedgerImage(ev) {
+    const f = ev.target.files && ev.target.files[0]; if (!f) return;
+    if (!f.type.startsWith('image/')) { showToast('اختر صورة فقط'); return; }
+    const img = document.getElementById('ledgerPreview'); img.src = URL.createObjectURL(f); img.classList.remove('hidden');
+  }
+  function imageAsDataURL(file) { return new Promise((resolve,reject)=>{ const r=new FileReader(); r.onload=()=>resolve(r.result); r.onerror=reject; r.readAsDataURL(file); }); }
+  async function analyzeLedgerImage() {
+    const file=document.getElementById('ledgerImage').files[0], endpoint=localStorage.getItem('ledger_ai_endpoint'), status=document.getElementById('ledgerScanStatus');
+    if (!file) return showToast('اختر صورة الدفتر أولاً');
+    if (!endpoint) { status.textContent='لم يتم ربط خدمة الذكاء الاصطناعي بعد. زر التحليل لن يعمل حتى تجهيز الخادم الآمن.'; return; }
+    const btn=document.getElementById('ledgerAnalyzeBtn'); btn.disabled=true; btn.textContent='جارٍ التحليل...';
+    try {
+      const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_data_url:await imageAsDataURL(file),default_date:document.getElementById('ledgerDefaultDate').value,language:'ar',currencies:['YER','SAR','USD'],response_format:'transactions-v1'})});
+      if(!response.ok) throw new Error('استجابة الخادم: '+response.status);
+      const data=await response.json(); if(!Array.isArray(data.transactions)) throw new Error('تنسيق نتيجة التحليل غير صحيح');
+      pendingLedgerRows=data.transactions.map((x,i)=>({id:i,date:String(x.date||document.getElementById('ledgerDefaultDate').value),desc:String(x.description||x.desc||''),type:x.type==='in'?'in':'out',currency:['YER','SAR','USD'].includes(x.currency)?x.currency:'',amount:Number(x.amount),selected:true}));
+      renderLedgerReview(); status.textContent='تم استخراج '+pendingLedgerRows.length+' عملية. راجع كل مبلغ وعملة قبل الحفظ.';
+    } catch(e) { status.textContent='تعذر تحليل الصورة: '+e.message; }
+    finally { btn.disabled=false; btn.textContent='تحليل الصورة'; }
+  }
+  function safeLedgerText(v) { return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function renderLedgerReview() {
+    const body=document.getElementById('ledgerReviewRows'); body.innerHTML='';
+    pendingLedgerRows.forEach((r,i)=>{ const tr=document.createElement('tr'); tr.className='border-t border-slate-700';
+      tr.innerHTML=`<td class="p-1"><input type="date" value="${safeLedgerText(r.date)}" onchange="pendingLedgerRows[${i}].date=this.value" class="w-32 p-1 bg-slate-900 rounded"></td><td class="p-1"><input value="${safeLedgerText(r.desc)}" onchange="pendingLedgerRows[${i}].desc=this.value" class="w-28 p-1 bg-slate-900 rounded"></td><td class="p-1"><select onchange="pendingLedgerRows[${i}].type=this.value" class="p-1 bg-slate-900 rounded"><option value="in" ${r.type==='in'?'selected':''}>وارد</option><option value="out" ${r.type==='out'?'selected':''}>خرج</option></select></td><td class="p-1"><select onchange="pendingLedgerRows[${i}].currency=this.value" class="p-1 bg-slate-900 rounded"><option value="">حدد</option><option value="YER" ${r.currency==='YER'?'selected':''}>يمني</option><option value="SAR" ${r.currency==='SAR'?'selected':''}>سعودي</option><option value="USD" ${r.currency==='USD'?'selected':''}>دولار</option></select></td><td class="p-1"><input type="number" min="0" step="any" value="${Number.isFinite(r.amount)?r.amount:''}" onchange="pendingLedgerRows[${i}].amount=Number(this.value)" class="w-24 p-1 bg-slate-900 rounded"></td><td class="p-1"><input type="checkbox" ${r.selected?'checked':''} onchange="pendingLedgerRows[${i}].selected=this.checked"></td>`; body.appendChild(tr); });
+    document.getElementById('ledgerReview').classList.remove('hidden');
+  }
+  function approveLedgerRows() {
+    const rows=pendingLedgerRows.filter(r=>r.selected); if(!rows.length) return showToast('حدد عملية واحدة على الأقل');
+    const bad=rows.find(r=>!r.date||!r.desc.trim()||!['YER','SAR','USD'].includes(r.currency)||!Number.isFinite(r.amount)||r.amount<=0);
+    if(bad) return showToast('راجع التاريخ والبيان والعملة والمبلغ');
+    const locked=rows.find(r=>state.lockedDays.includes(r.date)); if(locked) return showToast('يوجد يوم مقفل؛ عدّل تاريخه أولاً');
+    rows.forEach(r=>state.txs.push({id:Date.now()+Math.floor(Math.random()*100000),date:r.date,currency:r.currency,type:r.type,cat:r.type==='in'?'وارد/مبيعات':'مصروفات عامة',desc:r.desc,amount:r.amount,ref:'OCR',partial:false,img:null}));
+    saveState(); renderAll(); closeModal('ledgerScanModal'); showToast('تم حفظ '+rows.length+' عملية');
+  }
+
 </script>
 </body>
 </html>
