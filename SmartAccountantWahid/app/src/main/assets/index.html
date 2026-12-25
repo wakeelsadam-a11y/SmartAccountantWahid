@@ -103,7 +103,7 @@
             <button onclick="openAgeingModal();toggleMenu()" class="w-full text-right px-3 py-2 rounded-lg hover:bg-slate-800">تقرير الديون (Ageing)</button>
             <button onclick="openNotesModal();toggleMenu()" class="w-full text-right px-3 py-2 rounded-lg hover:bg-slate-800">مفكرة المحاسب</button>
             <button onclick="toggleDayLock();toggleMenu()" class="w-full text-right px-3 py-2 rounded-lg hover:bg-slate-800">إقفال / فتح اليوم</button>
-            <button onclick="window.print();toggleMenu()" class="w-full text-right px-3 py-2 rounded-lg hover:bg-slate-800">طباعة التقرير (PDF)</button>
+            <button onclick="printReport();toggleMenu()" class="w-full text-right px-3 py-2 rounded-lg hover:bg-slate-800">طباعة التقرير (PDF)</button>
           </div>
         </div>
       </div>
@@ -346,7 +346,7 @@
     const rows = state.txs.filter(t => {
       if (t.currency !== state.currency) return false;
       if (cat !== 'all' && t.cat !== cat) return false;
-      if (q && !(t.desc.toLowerCase().includes(q) || (t.ref||'').toLowerCase().includes(q))) return false;
+      if (q && !(String(t.desc || '').toLowerCase().includes(q) || String(t.ref || '').toLowerCase().includes(q))) return false;
       return true;
     }).sort((a,b) => b.id - a.id);
 
@@ -473,7 +473,7 @@
         <div>المرجع: ${t.ref || '—'}</div>
       </div>
       <div class="flex gap-2 mt-3">
-        <button onclick="window.print()" class="flex-1 btn-gold py-2 rounded-lg text-xs">طباعة السند</button>
+        <button onclick="printReport()" class="flex-1 btn-gold py-2 rounded-lg text-xs">طباعة السند</button>
         <a href="https://wa.me/?text=${waText}" target="_blank" class="flex-1 bg-emerald-700 text-white text-center py-2 rounded-lg text-xs">مشاركة واتساب</a>
       </div>`;
     document.getElementById('infoModal').classList.remove('hidden');
@@ -497,14 +497,12 @@
   function openStatsModal() {
     const b = calcBalances()[state.currency];
     document.getElementById('infoModalTitle').textContent = 'إحصائيات دفتر ' + state.currency;
-    document.getElementById('infoModalBody').innerHTML = `<canvas id="statChart" height="220"></canvas>`;
+    const body = document.getElementById('infoModalBody');
+    body.innerHTML = `<div class="space-y-3"><p>الوارد: <b class="text-emerald-400">${fmt(b.in)}</b> ${state.currency}</p><p>الخرج: <b class="text-rose-400">${fmt(b.out)}</b> ${state.currency}</p><p>الصافي: <b class="text-yellow-400">${fmt(b.in-b.out)}</b> ${state.currency}</p>${window.Chart ? '<canvas id="statChart" height="220"></canvas>' : '<p class="text-xs text-slate-400">الرسم البياني غير متاح دون اتصال، والأرقام أعلاه صحيحة.</p>'}</div>`;
     document.getElementById('infoModal').classList.remove('hidden');
-    setTimeout(() => {
-      new Chart(document.getElementById('statChart'), {
-        type: 'bar',
-        data: { labels: ['الوارد', 'الخرج', 'الصافي'], datasets: [{ label: state.currency, data: [b.in, b.out, b.in - b.out], backgroundColor: ['#10b981', '#f43f5e', '#d4af37'] }] },
-        options: { responsive: true, plugins: { legend: { display: false } } }
-      });
+    if (window.Chart) setTimeout(() => {
+      const canvas = document.getElementById('statChart');
+      if (canvas) new Chart(canvas, { type: 'bar', data: { labels: ['الوارد', 'الخرج', 'الصافي'], datasets: [{ label: state.currency, data: [b.in, b.out, b.in - b.out], backgroundColor: ['#10b981', '#f43f5e', '#d4af37'] }] }, options: { responsive: true, plugins: { legend: { display: false } } } });
     }, 100);
   }
 
@@ -563,15 +561,33 @@
     saveState(); renderAll();
   }
 
+  function printReport() {
+    if (window.Android && typeof Android.printPage === 'function') Android.printPage();
+    else window.print();
+  }
+
   function startVoiceInput() {
+    if (window.Android && typeof Android.startVoiceInput === 'function') {
+      Android.startVoiceInput();
+      return;
+    }
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) return showToast('الإدخال الصوتي غير مدعوم هنا');
-    const r = new SR(); r.lang = 'ar-YE';
-    r.onresult = e => { document.getElementById('txDesc').value = e.results[0][0].transcript; };
-    r.start();
+    if (!SR) return showToast('الإدخال الصوتي غير متاح في هذا المتصفح');
+    try {
+      const r = new SR();
+      r.lang = 'ar-YE';
+      r.onresult = e => { document.getElementById('txDesc').value = e.results[0][0].transcript; };
+      r.onerror = () => showToast('تعذر التعرف على الصوت. تحقق من إذن الميكروفون والإنترنت.');
+      r.start();
+    } catch (e) { showToast('تعذر تشغيل الميكروفون'); }
   }
 
   function exportXLSX() {
+    if (!window.XLSX) {
+      showToast('مكتبة Excel غير متاحة؛ سيتم تصدير CSV بدلاً منها');
+      exportCSV();
+      return;
+    }
     const wb = XLSX.utils.book_new();
     ['SAR','YER','USD'].forEach(c => {
       const data = state.txs.filter(t => t.currency === c).map(t => ({ التاريخ: t.date, البيان: t.desc, التصنيف: t.cat, النوع: t.type==='in'?'وارد':'خرج', المبلغ: t.amount, المرجع: t.ref||'' }));
@@ -584,25 +600,31 @@
   function exportCSV() {
     let csv = '\uFEFFالتاريخ,العملة,التصنيف,البيان,النوع,المبلغ,المرجع\n';
 
+    const cell = value => '"' + String(value ?? '').replace(/"/g, '""') + '"';
     state.txs.forEach(t => {
-      csv += `${t.date},${t.currency},${t.cat},"${t.desc}",${t.type},${t.amount},${t.ref || ''}\n`;
+      csv += [t.date, t.currency, t.cat, t.desc, t.type, t.amount, t.ref || ''].map(cell).join(',') + '\n';
     });
 
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    saveExportFile(csv, 'text/csv;charset=utf-8', 'SmartAccountant_Wahid.csv');
+  }
+
+  function saveExportFile(content, mime, name) {
+    if (window.Android && typeof Android.saveFile === 'function') {
+      const bytes = new TextEncoder().encode(content);
+      let binary = '';
+      bytes.forEach(b => binary += String.fromCharCode(b));
+      Android.saveFile(btoa(binary), mime, name);
+      return;
+    }
+    const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-
-    a.href = url;
-    a.download = 'SmartAccountant_Wahid.csv';
-    a.click();
-
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    a.href = url; a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
   function backupJSON() {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(state)], { type: 'application/json' }));
-    a.download = 'SmartAccountant_Backup.json'; a.click();
+    saveExportFile(JSON.stringify(state, null, 2), 'application/json;charset=utf-8', 'SmartAccountant_Backup.json');
   }
 
   function restoreJSON(ev) {
