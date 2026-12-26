@@ -680,69 +680,109 @@
     const img = document.getElementById('ledgerPreview'); img.src = URL.createObjectURL(f); img.classList.remove('hidden');
   }
   function imageAsDataURL(file) { return new Promise((resolve,reject)=>{ const r=new FileReader(); r.onload=()=>resolve(r.result); r.onerror=reject; r.readAsDataURL(file); }); }
+
   async function analyzeLedgerImage() {
     const file = document.getElementById('ledgerImage').files[0];
-    let endpoint = localStorage.getItem('ledger_ai_endpoint');
     const status = document.getElementById('ledgerScanStatus');
+    const btn = document.getElementById('ledgerAnalyzeBtn');
 
     if (!file) return showToast('اختر صورة الدفتر أولاً');
-    if (!endpoint) {
-      status.textContent = 'يرجى إعداد خدمة قراءة الدفتر أولاً.';
+    if (!window.Android || !Android.recognizeLedgerImage) {
+      status.textContent = 'قارئ الصور المحلي غير متصل بالتطبيق.';
       return;
     }
 
-    endpoint = endpoint.trim().replace(/\/+$/, '');
-    if (!endpoint.endsWith('/analyze')) endpoint += '/analyze';
-
-    const btn = document.getElementById('ledgerAnalyzeBtn');
     btn.disabled = true;
-    btn.textContent = 'جارٍ التحليل...';
+    btn.textContent = 'جارٍ قراءة الصورة محلياً...';
+    status.textContent = 'يجري استخراج النص العربي والإنجليزي...';
 
     try {
       const dataUrl = await imageAsDataURL(file);
-      const parts = dataUrl.split(',');
-      const mimeType = (parts[0].match(/^data:(.*?);base64$/) || [])[1] || file.type || 'image/jpeg';
-      const imageBase64 = parts[1];
+      const img = new Image();
 
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64,
-          mimeType,
-          defaultDate: document.getElementById('ledgerDefaultDate').value
-        })
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = dataUrl;
       });
 
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(payload.error || ('استجابة الخادم: ' + response.status));
-      }
-      if (!payload.success) {
-        throw new Error(payload.error || 'فشل تحليل الصورة');
-      }
+      const scale = Math.min(1, 1800 / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
 
-      const transactions = payload.data?.transactions;
-      if (!Array.isArray(transactions)) {
-        throw new Error('تنسيق نتيجة التحليل غير صحيح');
-      }
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-      pendingLedgerRows = transactions.map((x, i) => ({
-        id: i,
-        date: String(x.date || document.getElementById('ledgerDefaultDate').value),
-        desc: String(x.description || x.desc || ''),
-        type: (x.type === 'income' || x.type === 'in') ? 'in' : 'out',
-        currency: ['YER', 'SAR', 'USD'].includes(x.currency) ? x.currency : '',
-        amount: Number(x.amount),
-        selected: true
-      }));
+      const compressed = canvas.toDataURL('image/jpeg', 0.82);
+      const base64 = compressed.split(',')[1];
 
-      renderLedgerReview();
-      status.textContent = 'تم استخراج ' + pendingLedgerRows.length +
-        ' عملية. راجع المبالغ والعملات قبل الحفظ.';
+      window.onLedgerOcrResult = function(raw) {
+        try {
+          const result = JSON.parse(raw);
+          if (!result.success) throw new Error(result.error || 'فشلت القراءة');
+
+          const text = String(result.text || '');
+          const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+
+          const toEnglishDigits = value => value
+            .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+            .replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d));
+
+          const rows = [];
+
+          lines.forEach(line => {
+            const normalized = toEnglishDigits(line);
+            const matches = normalized.match(/-?\d[\d,٬.،]*/g);
+            if (!matches) return;
+
+            const token = matches[matches.length - 1]
+              .replace(/[,٬،]/g, '');
+
+            const amount = Number(token);
+            if (!Number.isFinite(amount) || amount <= 0) return;
+
+            let currency = '';
+            if (/ريال\s*سعودي|سعودي|SAR/i.test(line)) currency = 'SAR';
+            else if (/ريال\s*يمني|يمني|YER/i.test(line)) currency = 'YER';
+            else if (/دولار|USD|\$/i.test(line)) currency = 'USD';
+
+            let type = '';
+            if (/وارد|قبض|استلام|دخل|مبيعات|income/i.test(line)) type = 'in';
+            else if (/خرج|مصروف|دفع|شراء|سداد|expense/i.test(line)) type = 'out';
+
+            const desc = line.replace(matches[matches.length - 1], '').trim();
+
+            rows.push({
+              id: rows.length,
+              date: document.getElementById('ledgerDefaultDate').value,
+              desc: desc || line,
+              type,
+              currency,
+              amount,
+              selected: true
+            });
+          });
+
+          pendingLedgerRows = rows;
+          renderLedgerReview();
+
+          status.textContent = rows.length
+            ? 'استخرجنا ' + rows.length + ' عملية محتملة. راجع البيان والنوع والعملة والمبلغ قبل الحفظ.'
+            : 'تم استخراج النص، لكن لم نتمكن من تحديد عمليات مالية واضحة.';
+
+        } catch (e) {
+          status.textContent = 'تعذر تجهيز نتيجة القراءة: ' + e.message;
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'تحليل الصورة';
+        }
+      };
+
+      Android.recognizeLedgerImage(base64, 'window.onLedgerOcrResult');
+
     } catch (e) {
-      status.textContent = 'تعذر تحليل الصورة: ' + e.message;
-    } finally {
+      status.textContent = 'تعذر قراءة الصورة: ' + e.message;
       btn.disabled = false;
       btn.textContent = 'تحليل الصورة';
     }
@@ -756,7 +796,7 @@
   }
   function approveLedgerRows() {
     const rows=pendingLedgerRows.filter(r=>r.selected); if(!rows.length) return showToast('حدد عملية واحدة على الأقل');
-    const bad=rows.find(r=>!r.date||!r.desc.trim()||!['YER','SAR','USD'].includes(r.currency)||!Number.isFinite(r.amount)||r.amount<=0);
+    const bad=rows.find(r=>!r.date||!r.desc.trim()||!['in','out'].includes(r.type)||!['YER','SAR','USD'].includes(r.currency)||!Number.isFinite(r.amount)||r.amount<=0);
     if(bad) return showToast('راجع التاريخ والبيان والعملة والمبلغ');
     const locked=rows.find(r=>state.lockedDays.includes(r.date)); if(locked) return showToast('يوجد يوم مقفل؛ عدّل تاريخه أولاً');
     rows.forEach(r=>state.txs.push({id:Date.now()+Math.floor(Math.random()*100000),date:r.date,currency:r.currency,type:r.type,cat:r.type==='in'?'وارد/مبيعات':'مصروفات عامة',desc:r.desc,amount:r.amount,ref:'OCR',partial:false,img:null}));

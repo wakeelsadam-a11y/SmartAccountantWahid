@@ -2,6 +2,11 @@ package com.wahid.smartaccountant;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import org.json.JSONObject;
+import android.graphics.BitmapFactory;
+import android.graphics.Bitmap;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -34,6 +39,7 @@ public class MainActivity extends AppCompatActivity {
     private static final int SPEECH_REQUEST = 4102;
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback;
+    private final ExecutorService ocrExecutor = Executors.newSingleThreadExecutor();
 
     @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
     @Override
@@ -105,6 +111,40 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private class NativeBridge {
+        @JavascriptInterface
+        public void recognizeLedgerImage(String base64, String callbackName) {
+            ocrExecutor.execute(() -> {
+                String result;
+                try {
+                    byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                    Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    if (bitmap == null) throw new Exception("تعذر قراءة ملف الصورة");
+
+                    try {
+                        result = new JSONObject()
+                                .put("success", true)
+                                .put("text", LedgerOcr.recognize(MainActivity.this, bitmap))
+                                .toString();
+                    } finally {
+                        bitmap.recycle();
+                    }
+                } catch (Exception e) {
+                    try {
+                        result = new JSONObject()
+                                .put("success", false)
+                                .put("error", e.getMessage() == null ? "فشل قراءة الصورة" : e.getMessage())
+                                .toString();
+                    } catch (Exception ignored) {
+                        result = "{\\"success\\":false,\\"error\\":\\"فشل قراءة الصورة\\"}";
+                    }
+                }
+
+                final String response = result;
+                runOnUiThread(() -> webView.evaluateJavascript(
+                        callbackName + "(" + JSONObject.quote(response) + ")", null));
+            });
+        }
+
         @JavascriptInterface public void startVoiceInput() {
             runOnUiThread(() -> {
                 Intent intent = new Intent("android.speech.action.RECOGNIZE_SPEECH");
