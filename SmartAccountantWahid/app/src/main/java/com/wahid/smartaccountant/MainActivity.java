@@ -135,7 +135,7 @@ public class MainActivity extends AppCompatActivity {
                                 .put("error", e.getMessage() == null ? "فشل قراءة الصورة" : e.getMessage())
                                 .toString();
                     } catch (Exception ignored) {
-                        result = "{\\"success\\":false,\\"error\\":\\"فشل قراءة الصورة\\"}";
+                        result = "{\"success\":false,\"error\":\"فشل قراءة الصورة\"}";
                     }
                 }
 
